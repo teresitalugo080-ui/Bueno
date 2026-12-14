@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Control BT</title>
+<style>
+  * { box-sizing:border-box; margin:0; padding:0; user-select:none; -webkit-user-select:none; -webkit-tap-highlight-color:transparent; }
+  html,body { height:100%; overflow:hidden; background:#15171c; color:#e9ebf0; font-family:system-ui,sans-serif; touch-action:none; }
+  #pad { position:fixed; inset:0; }
+  .b { position:absolute; display:flex; align-items:center; justify-content:center; background:#2b2f39; border:2px solid #454b59; font-weight:700; font-size:4vmin; touch-action:none; transform:translate(-50%,-50%); }
+  .on { background:#5b7cfa; border-color:#a9baff; }
+  .round { width:15vmin; height:15vmin; border-radius:50%; }
+  .sh { width:20vmin; height:11vmin; border-radius:3vmin; }
+  .sm { width:17vmin; height:8vmin; border-radius:4vmin; font-size:2.8vmin; }
+  .zone { position:absolute; width:30vmin; height:30vmin; border-radius:50%; transform:translate(-50%,-50%); touch-action:none; background:#20232b; border:2px solid #454b59; }
+  .knob { position:absolute; left:50%; top:50%; width:13vmin; height:13vmin; border-radius:50%; background:#454b59; transform:translate(-50%,-50%); pointer-events:none; }
+  .arrow { position:absolute; font-size:6vmin; pointer-events:none; transform:translate(-50%,-50%); color:#8b93a6; }
+  .arrow.on { background:none; color:#a9baff; }
+  #top { position:absolute; left:50%; top:3%; transform:translateX(-50%); text-align:center; width:46vw; }
+  #status { font-size:3vmin; margin-bottom:1.5vmin; }
+  #top button { font:inherit; font-size:2.8vmin; padding:1.2vmin 2.4vmin; margin:0 .5vmin; border-radius:2vmin; border:1px solid #5b7cfa; background:none; color:#e9ebf0; }
+  #bytes { position:absolute; left:50%; bottom:1.5%; transform:translateX(-50%); font:2.6vmin monospace; color:#8b93a6; white-space:nowrap; }
+</style>
+</head>
+<body>
+<div id="pad">
+  <!-- data-bit = posición del botón dentro de los 16 bits del reporte -->
+  <div class="b sh" data-bit="8" style="left:9%;top:10%">L2</div>
+  <div class="b sh" data-bit="6" style="left:22%;top:10%">L1</div>
+  <div class="b sh" data-bit="7" style="left:78%;top:10%">R1</div>
+  <div class="b sh" data-bit="9" style="left:91%;top:10%">R2</div>
+
+  <div class="zone" id="ls" style="left:15%;top:43%"><div class="knob"></div></div>
+  <div class="zone" id="dpad" style="left:31%;top:75%">
+    <span class="arrow" style="left:50%;top:18%">▲</span><span class="arrow" style="left:82%;top:50%">▶</span>
+    <span class="arrow" style="left:50%;top:82%">▼</span><span class="arrow" style="left:18%;top:50%">◀</span>
+  </div>
+  <div class="zone" id="rs" style="left:69%;top:75%"><div class="knob"></div></div>
+
+  <div class="b round" data-bit="4" style="left:85%;top:28%">Y</div>
+  <div class="b round" data-bit="3" style="left:78%;top:43%">X</div>
+  <div class="b round" data-bit="1" style="left:92%;top:43%">B</div>
+  <div class="b round" data-bit="0" style="left:85%;top:58%">A</div>
+
+  <div class="b sm" data-bit="10" style="left:38%;top:36%">SELECT</div>
+  <div class="b sm" data-bit="12" style="left:50%;top:50%">HOME</div>
+  <div class="b sm" data-bit="11" style="left:62%;top:36%">START</div>
+  <div class="b sm" data-bit="13" style="left:8%;top:88%">L3</div>
+  <div class="b sm" data-bit="14" style="left:92%;top:88%">R3</div>
+
+  <div id="top">
+    <div id="status">Vista previa (sin Bluetooth)</div>
+    <button id="visible">Hacerme visible</button><button id="connect">Conectar</button>
+  </div>
+  <div id="bytes"></div>
+</div>
+
+<script>
+  // Estado completo del control
+  const s = { buttons:0, hat:8, lx:0, ly:0, rx:0, ry:0 };
+  const app = window.Android;          // solo existe dentro de la app
+  let last = '';
+
+  function setStatus(t) { document.getElementById('status').textContent = t; }
+
+  // Manda el estado solo cuando algo cambió, y lo muestra en hexadecimal
+  function update() {
+    const bytes = [s.buttons & 255, s.buttons >> 8, s.hat, s.lx, s.ly, s.rx, s.ry];
+    const hex = bytes.map(n => (n & 255).toString(16).padStart(2,'0').toUpperCase()).join(' ');
+    if (hex === last) return;
+    last = hex;
+    document.getElementById('bytes').textContent = 'Reporte: ' + hex;
+    if (app) app.send(s.buttons, s.hat, s.lx, s.ly, s.rx, s.ry);
+  }
+
+  // Sigue un dedo dentro de un elemento (permite varios dedos a la vez)
+  function touch(el, move, release) {
+    let id = null;
+    el.addEventListener('pointerdown', e => {
+      if (id !== null) return;
+      id = e.pointerId; el.setPointerCapture(id); move(e); update();
+    });
+    el.addEventListener('pointermove', e => { if (e.pointerId === id) { move(e); update(); } });
+    const end = e => { if (e.pointerId === id) { id = null; release(); update(); } };
+    el.addEventListener('pointerup', end);
+    el.addEventListener('pointercancel', end);
+  }
+
+  // Botones
+  document.querySelectorAll('[data-bit]').forEach(el => {
+    const mask = 1 << Number(el.dataset.bit);
+    touch(el, () => { s.buttons |= mask; el.classList.add('on'); },
+              () => { s.buttons &= ~mask; el.classList.remove('on'); });
+  });
+
+  // Posición del dedo respecto al centro, de -1 a 1
+  function offset(el, e) {
+    const r = el.getBoundingClientRect();
+    let x = (e.clientX - r.left - r.width/2) / (r.width/2);
+    let y = (e.clientY - r.top - r.height/2) / (r.height/2);
+    const d = Math.hypot(x, y);
+    if (d > 1) { x /= d; y /= d; }
+    return [x, y];
+  }
+
+  // Joysticks
+  function stick(elId, ax, ay) {
+    const el = document.getElementById(elId), knob = el.querySelector('.knob');
+    const set = (x, y) => {
+      s[ax] = Math.round(x*127); s[ay] = Math.round(y*127);
+      knob.style.left = (50 + x*35) + '%'; knob.style.top = (50 + y*35) + '%';
+    };
+    touch(el, e => set(...offset(el, e)), () => set(0, 0));
+  }
+  stick('ls', 'lx', 'ly');
+  stick('rs', 'rx', 'ry');
+
+  // Cruceta: 8 direcciones según el ángulo del dedo
+  const dpad = document.getElementById('dpad');
+  const arrows = dpad.querySelectorAll('.arrow');   // arriba, derecha, abajo, izquierda
+  function setHat(h) {
+    s.hat = h;
+    arrows.forEach((a, i) => a.classList.toggle('on', h !== 8 && [0,1,7].includes((h - i*2 + 8) % 8)));
+  }
+  touch(dpad, e => {
+    const [x, y] = offset(dpad, e);
+    if (Math.hypot(x, y) < .2) return setHat(8);
+    setHat((Math.round(Math.atan2(x, -y) / (Math.PI/4)) + 8) % 8);
+  }, () => setHat(8));
+
+  document.getElementById('visible').onclick = () => app && app.visible();
+  document.getElementById('connect').onclick = () => app && app.connect();
+  update();
+  if (app) { setStatus('Iniciando…'); app.ready(); }
+</script>
+</body>
+</html>
