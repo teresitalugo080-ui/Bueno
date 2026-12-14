@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -21,6 +22,7 @@ class MainActivity : Activity() {
 
     private lateinit var web: WebView
     private lateinit var pad: HidGamepad
+    private var webReady = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,7 +42,13 @@ class MainActivity : Activity() {
     /** Funciones que la web puede llamar. */
     inner class Bridge {
         @JavascriptInterface
-        fun ready() = runOnUiThread { askPermissions() }
+        fun ready() = runOnUiThread {
+            webReady = true
+            pad.log("Android ${Build.VERSION.RELEASE} · ${Build.MANUFACTURER} ${Build.MODEL}")
+            askPermissions()
+            val bt = getSystemService(BluetoothManager::class.java).adapter
+            if (hasPermissions() && bt?.isEnabled == false) enableBluetooth()
+        }
 
         @JavascriptInterface
         fun send(buttons: Int, hat: Int, lx: Int, ly: Int, rx: Int, ry: Int) =
@@ -79,8 +87,18 @@ class MainActivity : Activity() {
         if (hasPermissions()) pad.start() else requestPermissions(permissions(), 1)
     }
 
+    private fun enableBluetooth() = startActivity(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
-        if (hasPermissions()) pad.start()
+        if (!hasPermissions()) { pad.log("ERROR: falta el permiso de dispositivos cercanos"); return }
+        pad.start()
+        if (getSystemService(BluetoothManager::class.java).adapter?.isEnabled == false) enableBluetooth()
+    }
+
+    // Android quita el registro si la app deja la pantalla: al volver lo pedimos otra vez
+    override fun onResume() {
+        super.onResume()
+        if (webReady && hasPermissions()) pad.start()
     }
 
     @Suppress("DEPRECATION")

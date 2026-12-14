@@ -2,7 +2,10 @@ package com.ejemplo.controlbt
 
 import android.annotation.SuppressLint
 import android.bluetooth.*
-import android.content.Context
+import android.content.*
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import java.util.concurrent.Executors
 
 /** Hace que este celular se presente por Bluetooth como un control (perfil HID). */
@@ -12,7 +15,13 @@ class HidGamepad(private val context: Context, private val onStatus: (String) ->
     private val adapter: BluetoothAdapter? =
         (context.getSystemService(Context.BLUETOOTH_SERVICE) as BluetoothManager).adapter
     private var hid: BluetoothHidDevice? = null
-    private var host: BluetoothDevice? = null          // el celular que recibe
+    @Volatile private var host: BluetoothDevice? = null   // el celular que recibe
+    @Volatile private var registered = false              // ¿Android nos aceptó como control?
+    @Volatile private var registering = false
+    private var requested = false
+    private var listening = false
+    private val main = Handler(Looper.getMainLooper())
+    private val executor = Executors.newSingleThreadExecutor()
     private var lastReport = byteArrayOf(0, 0, 8, 0, 0, 0, 0)   // todo suelto
 
     /*
@@ -45,16 +54,26 @@ class HidGamepad(private val context: Context, private val onStatus: (String) ->
     ).map { it.toByte() }.toByteArray()
 
     private val callback = object : BluetoothHidDevice.Callback() {
-        override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, registered: Boolean) {
-            onStatus(if (registered) "Listo. Empareja desde el otro celular"
-                     else "Este celular no quedó registrado como control")
+        override fun onAppStatusChanged(pluggedDevice: BluetoothDevice?, isRegistered: Boolean) {
+            registered = isRegistered
+            registering = false
+            if (isRegistered) {
+                onStatus("Registrado como control. Ya puedes emparejar")
+                pluggedDevice?.let { d -> main.post { connect(d) } }
+            } else {
+                host = null
+                onStatus("Se perdió el registro (la app salió de pantalla)")
+            }
         }
 
         override fun onConnectionStateChanged(device: BluetoothDevice, state: Int) {
             when (state) {
-                BluetoothProfile.STATE_CONNECTED -> { host = device; onStatus("Conectado a ${device.name}") }
-                BluetoothProfile.STATE_CONNECTING -> onStatus("Conectando…")
-                BluetoothProfile.STATE_DISCONNECTED -> { host = null; onStatus("Desconectado") }
+                BluetoothProfile.STATE_CONNECTED -> { host = device; onStatus("CONECTADO a ${device.name}") }
+                BluetoothProfile.STATE_CONNECTING -> onStatus("Conectando con ${device.name}…")
+                BluetoothProfile.STATE_DISCONNECTED -> {
+                    host = null
+                    onStatus("Sin conexión con ${device.name}")
+                }
             }
         }
 
@@ -67,31 +86,74 @@ class HidGamepad(private val context: Context, private val onStatus: (String) ->
         }
     }
 
+    // Al terminar un emparejamiento, intentamos conectar sin que haya que tocar nada
+    private val pairing = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, intent: Intent) {
+            val state = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.BOND_NONE)
+            if (state != BluetoothDevice.BOND_BONDED) return
+            @Suppress("DEPRECATION")
+            val device: BluetoothDevice = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE) ?: return
+            onStatus("Emparejado con ${device.name}")
+            main.postDelayed({ connect(device) }, 1500)
+        }
+    }
+
+    private fun listenForPairing() {
+        if (listening) return
+        val filter = IntentFilter(BluetoothDevice.ACTION_BOND_STATE_CHANGED)
+        if (Build.VERSION.SDK_INT >= 33) context.registerReceiver(pairing, filter, Context.RECEIVER_EXPORTED)
+        else context.registerReceiver(pairing, filter)
+        listening = true
+    }
+
+    /** Se puede llamar muchas veces: solo hace lo que falte. */
     fun start() {
         val bt = adapter
-        if (bt == null || !bt.isEnabled) { onStatus("Enciende el Bluetooth y abre la app de nuevo"); return }
-        if (hid != null) return
+        if (bt == null || !bt.isEnabled) { onStatus("El Bluetooth está apagado"); return }
+        listenForPairing()
+        if (hid != null) { register(); return }
+        if (requested) return
 
-        val supported = bt.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
+        requested = bt.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
-                val device = proxy as BluetoothHidDevice
-                hid = device
-                val sdp = BluetoothHidDeviceAppSdpSettings(
-                    "Control BT", "Control de videojuegos", "Ejemplo",
-                    BluetoothHidDevice.SUBCLASS2_GAMEPAD, descriptor
-                )
-                device.registerApp(sdp, null, null, Executors.newSingleThreadExecutor(), callback)
+                hid = proxy as BluetoothHidDevice
+                register()
             }
-            override fun onServiceDisconnected(profile: Int) { hid = null; host = null }
+            override fun onServiceDisconnected(profile: Int) {
+                hid = null; host = null
+                requested = false; registered = false; registering = false
+            }
         }, BluetoothProfile.HID_DEVICE)
 
-        if (!supported) onStatus("Este celular no permite funcionar como control")
+        if (!requested) onStatus("ERROR: este celular no permite funcionar como control")
+        else main.postDelayed({
+            if (hid == null) onStatus("ERROR: el perfil HID no respondió (puede estar desactivado por el fabricante)")
+        }, 5000)
+    }
+
+    private fun register() {
+        val device = hid ?: return
+        if (registered || registering) return
+        registering = true
+        val sdp = BluetoothHidDeviceAppSdpSettings(
+            "Control BT", "Control de videojuegos", "Ejemplo",
+            BluetoothHidDevice.SUBCLASS2_GAMEPAD, descriptor
+        )
+        if (!device.registerApp(sdp, null, null, executor, callback)) {
+            registering = false
+            onStatus("ERROR: registro rechazado. Cierra otras apps de control y reinicia el Bluetooth")
+        }
     }
 
     /** Conectar con un equipo ya emparejado. */
     fun connect(device: BluetoothDevice) {
-        if (hid?.connect(device) != true) onStatus("No se pudo iniciar la conexión")
+        if (!registered) { onStatus("Todavía no está registrado como control"); return }
+        if (host == device) return
+        onStatus("Intentando conectar con ${device.name}")
+        if (hid?.connect(device) != true) onStatus("Android rechazó el intento de conexión")
     }
+
+    fun log(text: String) = onStatus(text)
 
     fun pairedDevices(): List<BluetoothDevice> = adapter?.bondedDevices?.toList() ?: emptyList()
 
@@ -107,6 +169,8 @@ class HidGamepad(private val context: Context, private val onStatus: (String) ->
     }
 
     fun stop() {
+        main.removeCallbacksAndMessages(null)
+        if (listening) { context.unregisterReceiver(pairing); listening = false }
         hid?.let { d ->
             host?.let { d.disconnect(it) }
             d.unregisterApp()

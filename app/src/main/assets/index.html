@@ -18,7 +18,7 @@
   .arrow { position:absolute; font-size:6vmin; pointer-events:none; transform:translate(-50%,-50%); color:#8b93a6; }
   .arrow.on { background:none; color:#a9baff; }
   #top { position:absolute; left:50%; top:3%; transform:translateX(-50%); text-align:center; width:46vw; }
-  #status { font-size:3vmin; margin-bottom:1.5vmin; }
+  #status { font-size:2.6vmin; line-height:1.35; margin-top:1.5vmin; white-space:pre-line; }
   #top button { font:inherit; font-size:2.8vmin; padding:1.2vmin 2.4vmin; margin:0 .5vmin; border-radius:2vmin; border:1px solid #5b7cfa; background:none; color:#e9ebf0; }
   #bytes { position:absolute; left:50%; bottom:1.5%; transform:translateX(-50%); font:2.6vmin monospace; color:#8b93a6; white-space:nowrap; }
 </style>
@@ -50,8 +50,8 @@
   <div class="b sm" data-bit="14" style="left:92%;top:88%">R3</div>
 
   <div id="top">
-    <div id="status">Vista previa (sin Bluetooth)</div>
     <button id="visible">Hacerme visible</button><button id="connect">Conectar</button>
+    <div id="status">Vista previa (sin Bluetooth)</div>
   </div>
   <div id="bytes"></div>
 </div>
@@ -62,7 +62,11 @@
   const app = window.Android;          // solo existe dentro de la app
   let last = '';
 
-  function setStatus(t) { document.getElementById('status').textContent = t; }
+  const lines = [];   // registro: las últimas 5 cosas que pasaron, para saber dónde falla
+  function setStatus(t) {
+    lines.push(new Date().toTimeString().slice(0,8) + '  ' + t);
+    document.getElementById('status').textContent = lines.slice(-5).join('\n');
+  }
 
   // Manda el estado solo cuando algo cambió, y lo muestra en hexadecimal
   function update() {
